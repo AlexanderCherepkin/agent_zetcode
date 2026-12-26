@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
@@ -10,8 +11,27 @@ const SITE_CONTENT_PATH = path.resolve('output', 'site_clone', 'content.json');
 const NEXT_CONTENT_PATH = path.resolve('output', 'generated_nextjs_project', 'data', 'content.json');
 const CONFIG_PATH = path.resolve('rebrand-config.json');
 
-const LLM_API_URL = process.env.LLM_API_URL || 'http://127.0.0.1:8080/v1/chat/completions';
-const LLM_MODEL = 'gemma-4-12b-it';
+// Загружаем настройки LLM из rebrand-config.json с override из ENV.
+// Прецедент: ENV > rebrand-config.json → встроенный дефолт.
+// Дефолт "gemma-4-12b-vision" выбран потому, что start_qwen.sh грузит модель
+// с --mmproj (vision-проектор). Если нужна text-only модель — переопределите
+// в rebrand-config.json (поле llm.model) или через ENV LLM_MODEL.
+function loadLlmConfig() {
+  let fileCfg = {};
+  try {
+    const parsed = JSON.parse(fsSync.readFileSync(CONFIG_PATH, 'utf-8'));
+    if (parsed && typeof parsed === 'object') fileCfg = parsed;
+  } catch { /* файла ещё нет или он битый — используем дефолты */ }
+  const llm = (fileCfg.llm && typeof fileCfg.llm === 'object') ? fileCfg.llm : {};
+  return {
+    apiUrl: process.env.LLM_API_URL || llm.apiUrl || 'http://127.0.0.1:8080/v1/chat/completions',
+    model:  process.env.LLM_MODEL   || llm.model  || 'gemma-4-12b-vision'
+  };
+}
+
+const LLM_CONFIG  = loadLlmConfig();
+const LLM_API_URL = LLM_CONFIG.apiUrl;
+const LLM_MODEL   = LLM_CONFIG.model;
 
 // Шаблон конфигурации по умолчанию (создается автоматически при первом запуске)
 const DEFAULT_REBRAND_CONFIG = {
@@ -21,7 +41,15 @@ const DEFAULT_REBRAND_CONFIG = {
   keepLengthStrict: true,
   maxLengthDeviationRatio: 1.35,
   generateSEO: true,
+  // Перезаписывать ли alt у картинок на "{brandName} — {targetTheme} #N".
+  // По умолчанию false: оригинальный alt сохраняется в _originalAlt и не трогается.
+  // Установите true, чтобы вернуть старое поведение (alt переписывается).
+  overwriteAlt: false,
   formWebhookUrl: 'https://api.telegram.org/bot<TOKEN>/sendMessage',
+  llm: {
+    apiUrl: 'http://127.0.0.1:8080/v1/chat/completions',
+    model: 'gemma-4-12b-vision'
+  },
   exactReplacements: {
     'Example': 'AERO MOTORS',
     '+1 (000) 000-0000': '+375 (29) 000-00-00',
@@ -241,6 +269,18 @@ async function runContentRebrander() {
   }
 
   const cfg = JSON.parse(await fs.readFile(CONFIG_PATH, 'utf-8'));
+
+  // Миграция: дополняем конфиг недостающими полями из DEFAULT_REBRAND_CONFIG.
+  // Полезно для старых конфигов, созданных до появления overwriteAlt / llm.
+  let cfgMigrated = false;
+  for (const [k, v] of Object.entries(DEFAULT_REBRAND_CONFIG)) {
+    if (cfg[k] === undefined) { cfg[k] = v; cfgMigrated = true; }
+  }
+  if (cfgMigrated) {
+    await fs.writeFile(CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf-8');
+    console.log('📝 rebrand-config.json дополнен новыми полями по умолчанию (overwriteAlt, llm).');
+  }
+
   if (cliThemeArg) {
     cfg.targetTheme = cliThemeArg;
     await fs.writeFile(CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf-8');
@@ -252,23 +292,30 @@ async function runContentRebrander() {
   }
 
   // === ВАЛИДАЦИЯ formWebhookUrl ===
-  const webhookCheck = isValidWebhookUrl(cfg.formWebhookUrl);
+  // В режиме --dict-only формы не внедряются и webhook не проверяется:
+  // пользователь явно попросил только словарную замену, без ИИ и без форм.
   let shouldInjectForms = true;
 
-  if (!webhookCheck.valid) {
-    console.warn(`\n⚠️  [Webhook] ${webhookCheck.reason}`);
-    if (skipFormsFlag) {
-      console.log('   ℹ️  Флаг --skip-forms активен — формы не будут внедрены. Ребрендинг продолжается.');
-      shouldInjectForms = false;
-    } else {
-      console.error('   ❌ Исправьте formWebhookUrl в rebrand-config.json или запустите:');
-      console.error('      npm run rebrand -- --skip-forms');
-      console.error('   📖 Пример валидного URL: https://api.telegram.org/bot1234567890:ABCdef.../sendMessage');
-      process.exit(1);
-    }
-  } else if (skipFormsFlag) {
-    console.log('\nℹ️  [Webhook] Флаг --skip-forms активен — формы не будут внедрены (webhook валиден, но пропущен явно).');
+  if (dictOnlyMode) {
+    console.log('\nℹ️  [Webhook] Режим --dict-only — формы не будут внедрены, webhook не проверяется.');
     shouldInjectForms = false;
+  } else {
+    const webhookCheck = isValidWebhookUrl(cfg.formWebhookUrl);
+    if (!webhookCheck.valid) {
+      console.warn(`\n⚠️  [Webhook] ${webhookCheck.reason}`);
+      if (skipFormsFlag) {
+        console.log('   ℹ️  Флаг --skip-forms активен — формы не будут внедрены. Ребрендинг продолжается.');
+        shouldInjectForms = false;
+      } else {
+        console.error('   ❌ Исправьте formWebhookUrl в rebrand-config.json или запустите:');
+        console.error('      npm run rebrand -- --skip-forms');
+        console.error('   📖 Пример валидного URL: https://api.telegram.org/bot1234567890:ABCdef.../sendMessage');
+        process.exit(1);
+      }
+    } else if (skipFormsFlag) {
+      console.log('\nℹ️  [Webhook] Флаг --skip-forms активен — формы не будут внедрены (webhook валиден, но пропущен явно).');
+      shouldInjectForms = false;
+    }
   }
 
   // Делаем страховочный снапшот через Стража (Guardian) перед началом
@@ -284,6 +331,8 @@ async function runContentRebrander() {
   console.log(`🎨 • Бренд:    ${cfg.brandName}`);
   console.log(`🎨 • Режим:    ${dictOnlyMode ? 'Только словарь (--dict-only)' : 'Словарь + ИИ-рерайт + SEO'}`);
   console.log(`🎨 • Формы:    ${shouldInjectForms ? 'будут внедрены' : 'пропущены'}`);
+  console.log(`🎨 • Alt:      ${cfg.overwriteAlt === true ? 'переписывается' : 'сохраняется (оригинал в _originalAlt)'}`);
+  console.log(`🎨 • LLM:      ${LLM_MODEL} @ ${LLM_API_URL}`);
   console.log('🎨 =============================================================\n');
 
   const content = JSON.parse(await fs.readFile(SITE_CONTENT_PATH, 'utf-8'));
@@ -335,11 +384,18 @@ async function runContentRebrander() {
           const candidate = aiResult[k];
           if (typeof candidate === 'string' && candidate.trim().length > 0) {
             const origLen = texts[k].length;
-            const maxAllowed = Math.max(origLen + 15, Math.round(origLen * 1.65));
+            // Тот же лимит, что сообщён LLM в промпте (maxChars):
+            //   max(origLen + 6, round(origLen * maxLengthDeviationRatio))
+            // Раньше здесь стояло 1.65× и +15 — валидация была мягче промпта,
+            // из-за чего LLM мог систематически превышать заявленный лимит.
+            const maxAllowed = Math.max(
+              origLen + 6,
+              Math.round(origLen * (cfg.maxLengthDeviationRatio || 1.35))
+            );
 
             if (cfg.keepLengthStrict && candidate.length > maxAllowed && origLen < 35) {
               console.warn(
-                `      ⚠️ Ключ ${k}: ИИ превысил длину для короткой кнопки (${candidate.length} > ${origLen}). Сохранен компактный срез.`
+                `      ⚠️ Ключ ${k}: ИИ превысил длину для короткой кнопки (${candidate.length} > ${maxAllowed}). Сохранен компактный срез.`
               );
               texts[k] = candidate.split(/[.,!?;—-]/)[0].trim().slice(0, maxAllowed);
             } else {
@@ -360,13 +416,33 @@ async function runContentRebrander() {
 
   // ШАГ 3: Обновление путей к картинкам, видео, SEO-тегов, форма
   console.log('[3/4] Обновление SEO-тегов, медиа и (опционально) внедрение обработчика форм...');
+
+  let altsRewritten = 0;
   if (content.images) {
     Object.entries(content.images).forEach(([imgKey, imgObj], idx) => {
       if (cfg.customImageReplacements && cfg.customImageReplacements[imgKey]) {
         imgObj.src = cfg.customImageReplacements[imgKey];
       }
-      imgObj.alt = `${cfg.brandName} — ${cfg.targetTheme} #${idx + 1}`;
+
+      // Всегда сохраняем оригинальный alt (один раз) в _originalAlt — safety net.
+      // Позволяет откатить переписанный alt или посмотреть, что было изначально.
+      if (typeof imgObj.alt === 'string' && imgObj._originalAlt === undefined) {
+        imgObj._originalAlt = imgObj.alt;
+      }
+
+      // alt переписываем ТОЛЬКО если явно разрешено в конфиге и не dict-only.
+      // Раньше alt перезаписывался безусловно — это ломало оригинальные описания
+      // (SEO-аудит, скринридеры) и не откатывалось.
+      if (!dictOnlyMode && cfg.overwriteAlt === true) {
+        imgObj.alt = `${cfg.brandName} — ${cfg.targetTheme} #${idx + 1}`;
+        altsRewritten++;
+      }
     });
+  }
+  if (altsRewritten > 0) {
+    console.log(`   ✅ alt-атрибутов переписано: ${altsRewritten} (оригиналы сохранены в _originalAlt).`);
+  } else if (!dictOnlyMode) {
+    console.log('   ℹ️  alt-атрибуты сохранены (overwriteAlt=false). Оригиналы — в _originalAlt.');
   }
 
   if (content.videos && cfg.customVideoReplacements) {
@@ -383,13 +459,23 @@ async function runContentRebrander() {
     content.seo = seoData;
   }
 
-  const updatedHtmlCount = await injectSeoAndFormsToHtml(cfg, seoData, {
-    skipForms: !shouldInjectForms
-  });
-  if (shouldInjectForms) {
-    console.log(`   ✅ SEO-теги и логика форм внедрены в ${updatedHtmlCount} HTML-файлов.`);
+  // HTML трогаем только вне dict-only режима:
+  // — SEO-теги: их нет, если seoData null (dict-only);
+  // — форма: не инжектится, если !shouldInjectForms;
+  // — а старые form-handler'ы из HTML удалять в dict-only не хочется —
+  //   пользователь просил только словарную замену.
+  let updatedHtmlCount = 0;
+  if (dictOnlyMode) {
+    console.log('   ℹ️  HTML не изменялся (режим --dict-only: обновляется только content.json).');
   } else {
-    console.log(`   ✅ SEO-теги внедрены в ${updatedHtmlCount} HTML-файлов (формы пропущены).`);
+    updatedHtmlCount = await injectSeoAndFormsToHtml(cfg, seoData, {
+      skipForms: !shouldInjectForms
+    });
+    if (shouldInjectForms) {
+      console.log(`   ✅ SEO-теги и логика форм внедрены в ${updatedHtmlCount} HTML-файлов.`);
+    } else {
+      console.log(`   ✅ SEO-теги внедрены в ${updatedHtmlCount} HTML-файлов (формы пропущены).`);
+    }
   }
 
   // ШАГ 4: Запись content.json + фиксация снапшота

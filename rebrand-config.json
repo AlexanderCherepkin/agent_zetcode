@@ -11,6 +11,13 @@
     "+1 (000) 000-0000": "+375 (29) 000-00-00",
     "info@example.com": "vip@aeromotors.by"
   },
+  "llm": {
+    "apiUrl": "http://127.0.0.1:8080/v1/chat/completions",
+    "model": "gemma-4-12b-vision",
+    "modelTextOnly": "gemma-4-12b-it",
+    "mmproj": true
+  },
   "customImageReplacements": {},
-  "customVideoReplacements": {}
+  "customVideoReplacements": {},
+  "overwriteAlt": false
 }
