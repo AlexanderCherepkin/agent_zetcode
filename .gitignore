@@ -6,3 +6,5 @@ dist/
 
 output/
 node_modules/
+
+.guardian/

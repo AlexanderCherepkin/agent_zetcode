@@ -12,6 +12,7 @@ const GOLDEN_DIR = path.join(GUARDIAN_DIR, 'golden_master');
 const SNAPSHOTS_DIR = path.join(GUARDIAN_DIR, 'snapshots');
 const HISTORY_FILE = path.join(GUARDIAN_DIR, 'history.json');
 const AGENT_ERROR_LOG = path.join(GUARDIAN_DIR, 'LAST_AGENT_ERROR.log');
+const MAX_SNAPSHOTS = Number(process.env.GUARDIAN_MAX_SNAPSHOTS) || 15;
 
 // MIME-типы для временного проверочного сервера
 const MIME_TYPES = {
@@ -64,9 +65,13 @@ async function saveHistory(history) {
 }
 
 // Вспомогательная функция копирования всех рабочих файлов site_clone (включая все *.html и *.json)
-async function copySiteWorkingFiles(srcDir, destDir) {
+async function copySiteWorkingFiles(srcDir, destDir, options = {}) {
+  const { includeAssets = true } = options;
   if (!fsSync.existsSync(srcDir)) return;
   await fs.mkdir(destDir, { recursive: true });
+
+  const dirsToCopy = ['css', 'js'];
+  if (includeAssets) dirsToCopy.push('assets');
 
   const entries = await fs.readdir(srcDir, { withFileTypes: true });
   for (const entry of entries) {
@@ -75,7 +80,7 @@ async function copySiteWorkingFiles(srcDir, destDir) {
 
     if (entry.isFile() && (entry.name.endsWith('.html') || entry.name.endsWith('.json'))) {
       await fs.cp(srcPath, destPath, { force: true });
-    } else if (entry.isDirectory() && ['css', 'js'].includes(entry.name)) {
+    } else if (entry.isDirectory() && dirsToCopy.includes(entry.name)) {
       await fs.cp(srcPath, destPath, { recursive: true, force: true });
     }
   }
@@ -153,14 +158,18 @@ async function initGoldenMaster() {
     });
   }
 
-  await createSnapshot('Инициализация эталонного состояния (Golden Master)');
+  // GM всегда полный, независимо от флагов в argv
+  await createSnapshot('Инициализация эталонного состояния (Golden Master)', {
+    includeAssets: true
+  });
   console.log('✅ [Guardian] Золотой слепок сохранен в .guardian/golden_master!');
   console.log('👉 Ручной откат на N шагов назад: npm run rollback -- -1 (или -2, -3)');
   console.log('👉 Полный сброс (только вручную): npm run reset-golden');
 }
 
 // 2. СОЗДАНИЕ ПОШАГОВОГО СНАПШОТА
-async function createSnapshot(description = 'Сохранение контрольной точки') {
+async function createSnapshot(description = 'Сохранение контрольной точки', options = {}) {
+  const { includeAssets = true } = options;
   const history = await loadHistory();
   const nextStep =
     history.steps.length > 0
@@ -173,13 +182,13 @@ async function createSnapshot(description = 'Сохранение контрол
 
   if (fsSync.existsSync(SITE_DIR)) {
     const siteSnap = path.join(targetSnapDir, 'site_clone');
-    await copySiteWorkingFiles(SITE_DIR, siteSnap);
+    await copySiteWorkingFiles(SITE_DIR, siteSnap, { includeAssets });
   }
 
   if (fsSync.existsSync(NEXT_DIR)) {
     const nextSnap = path.join(targetSnapDir, 'generated_nextjs_project');
     await fs.mkdir(nextSnap, { recursive: true });
-    for (const item of ['app', 'components', 'data', 'tailwind.config.js']) {
+    for (const item of ['app', 'components', 'data', 'public', 'tailwind.config.js']) {
       const srcPath = path.join(NEXT_DIR, item);
       if (fsSync.existsSync(srcPath)) {
         await fs.cp(srcPath, path.join(nextSnap, item), { recursive: true, force: true });
@@ -197,7 +206,7 @@ async function createSnapshot(description = 'Сохранение контрол
   history.currentStep = nextStep;
   history.steps.push(record);
 
-  if (history.steps.length > 50) {
+  if (history.steps.length > MAX_SNAPSHOTS) {
     const oldest = history.steps.shift();
     await fs.rm(path.join(SNAPSHOTS_DIR, oldest.id), { recursive: true, force: true }).catch(() => {});
   }
@@ -230,14 +239,16 @@ async function rollbackToStep(targetArg = null, isRelativeStepsBack = false) {
     targetRecord = history.steps[targetIdx];
   } else if (isRelativeStepsBack || rawStr.startsWith('-')) {
     // Откат на N шагов назад (например: -1, -2, -3 или через команду back 1, back 2, back 3)
-    const stepsBack = Math.abs( parseInt(rawStr, 10) );
+    const stepsBack = Math.abs(parseInt(rawStr, 10));
     if (isNaN(stepsBack) || stepsBack < 1) {
       console.error(`❌ Некорректное количество шагов для отката: ${rawStr}`);
       return;
     }
     const targetIdx = Math.max(0, currentIdx - stepsBack);
     targetRecord = history.steps[targetIdx];
-    console.log(`⏪ Запрошен откат на ${stepsBack} шаг(а/ов) назад от шага #${history.steps[currentIdx].step}...`);
+    console.log(
+      `⏪ Запрошен откат на ${stepsBack} шаг(а/ов) назад от шага #${history.steps[currentIdx].step}...`
+    );
   } else {
     // Переход к конкретному номеру шага (например: 5 или #5)
     const cleanNum = parseInt(rawStr.replace(/^#/, ''), 10);
@@ -245,7 +256,9 @@ async function rollbackToStep(targetArg = null, isRelativeStepsBack = false) {
   }
 
   if (!targetRecord) {
-    console.error(`❌ Шаг "${targetArg}" не найден в истории. Проверьте список: npm run guard -- list`);
+    console.error(
+      `❌ Шаг "${targetArg}" не найден в истории. Проверьте список: npm run guard:list`
+    );
     return;
   }
 
@@ -261,7 +274,10 @@ async function rollbackToStep(targetArg = null, isRelativeStepsBack = false) {
 
   const siteSnap = path.join(snapDir, 'site_clone');
   if (fsSync.existsSync(siteSnap)) {
-    await copySiteWorkingFiles(siteSnap, SITE_DIR);
+    // Определяем, есть ли в снапшоте assets — если снапшот был «легкий» (--no-assets),
+    // не копируем assets, чтобы не затереть текущие
+    const snapHasAssets = fsSync.existsSync(path.join(siteSnap, 'assets'));
+    await copySiteWorkingFiles(siteSnap, SITE_DIR, { includeAssets: snapHasAssets });
   }
 
   const nextSnap = path.join(snapDir, 'generated_nextjs_project');
@@ -292,7 +308,7 @@ async function resetToGoldenMaster() {
     await fs.cp(goldenNext, NEXT_DIR, { recursive: true, force: true });
   }
 
-  await createSnapshot('Ручной сброс к Golden Master');
+  await createSnapshot('Ручной сброс к Golden Master', { includeAssets: true });
   console.log('✅ [Guardian] Сайт полностью восстановлен в исходное состояние!');
 }
 
@@ -558,7 +574,7 @@ async function startWatchdog() {
             );
             console.warn(`   Причина: ${validation.reason}`);
             console.warn(
-              `   👉 Авто-откат НЕ выполняется. Допишите файл (или откатитесь вручную: npm run rollback).\n`
+              `   👉 Авто-откат НЕ выполняется. Допишите файл (или откатитесь вручную: npm run guard:rollback).\n`
             );
 
             const errorMsg = `[${new Date().toISOString()}] SYNTAX WARNING on ${relPath}: ${validation.reason}\n`;
@@ -568,7 +584,9 @@ async function startWatchdog() {
 
           // Когда файл сохранен корректно — фиксируем новый шаг в истории
           fileHashes.set(fullPath, currentHash);
-          await createSnapshot(`Обновлен файл ${path.basename(baseDir)}/${relPath}`);
+          await createSnapshot(`Обновлен файл ${path.basename(baseDir)}/${relPath}`, {
+            includeAssets: true
+          });
         } catch {
           // Игнорируем промежуточные состояния файловой системы
         }
@@ -592,24 +610,30 @@ async function listHistory() {
     console.log(`   ${marker} Шаг #${s.step} (${s.id}) | ${s.timestamp} | ${s.description}`);
   });
   console.log('\n💡 Команды ручного управления откатами:');
-  console.log('   • На 1 шаг назад:           npm run rollback (или npm run rollback -- -1)');
-  console.log('   • На 2 шага назад:          npm run rollback -- -2');
-  console.log('   • На 3 шага назад:          npm run rollback -- -3');
-  console.log('   • К конкретному шагу №X:    npm run rollback -- <номер_шага>');
+  console.log('   • На 1 шаг назад:           npm run guard:rollback (или npm run guard:rollback -- -1)');
+  console.log('   • На 2 шага назад:          npm run guard:rollback -- -2');
+  console.log('   • На 3 шага назад:          npm run guard:rollback -- -3');
+  console.log('   • К конкретному шагу №X:    npm run guard:rollback -- <номер_шага>');
 }
 
 // CLI-роутер команд
 const command = process.argv[2] || 'watch';
-const arg = process.argv[3] || null;
-const isHeadedFlag = process.argv.includes('--headed');
-const forceAutoRollbackFlag = process.argv.includes('--auto-rollback');
+// Отделяем флаги от позиционного аргумента (описание/номер шага)
+const cliFlags = process.argv.slice(3).filter((a) => a.startsWith('--'));
+const nonFlagArgs = process.argv.slice(3).filter((a) => !a.startsWith('--'));
+const arg = nonFlagArgs[0] || null;
+const isHeadedFlag = cliFlags.includes('--headed');
+const forceAutoRollbackFlag = cliFlags.includes('--auto-rollback');
+const noAssetsFlag = cliFlags.includes('--no-assets');
 
 switch (command) {
   case 'init':
     initGoldenMaster().catch(console.error);
     break;
   case 'snapshot':
-    createSnapshot(arg || 'Ручная контрольная точка').catch(console.error);
+    createSnapshot(arg || 'Ручная контрольная точка', {
+      includeAssets: !noAssetsFlag
+    }).catch(console.error);
     break;
   case 'rollback':
     rollbackToStep(arg, false).catch(console.error);
