@@ -4,7 +4,7 @@ cd "/g/iL Light"
 npm install
 npx playwright install chromium firefox
 
-node src/universal-parser.js https:// --max-pages=15 --depth=1
+node src/extractor/playwright-scraper.js https:// --max-pages=15 --depth=1
 
 # Пересобрать продакшен после патча static-builder.js
 npm run build:static
@@ -13,7 +13,7 @@ npm run build:static
 grep -rho "data-agent-[a-z-]*" output/dist/*.html | sort -u
 
 # Запустить универсальный парсер на нужном сайте (до 15 страниц)
-node src/universal-parser.js https://.com --max-pages=50 --depth=1
+node src/extractor/playwright-scraper.js https://.com --max-pages=50 --depth=1
 
 # Или через существующие скрипты проекта:
 npm run extract -- https://.com
