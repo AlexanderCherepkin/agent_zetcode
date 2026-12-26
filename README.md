@@ -109,3 +109,25 @@ site-clone-agent/
 ```
 
 <!-- npm run extract -- https://твой-целевой-сайт.com && npx concurrently "npm run guard" "npm start" -->
+
+
+## LLM-генератор и Vision
+
+`src/generator/llm-builder.js` — генерирует React-компоненты секций (`Section_01.jsx`, …) из HTML-фрагментов, используя локальный `llama-server`.
+
+### Vision по умолчанию ВЫКЛЮЧЕН
+
+`llm-builder.js` по умолчанию **не отправляет** изображения в LLM — только HTML-текст. Это сделано осознанно:
+
+- **`reference.png`** в `output/site_clone/` — это **скриншот hero-секции** (viewport 1440×900, `fullPage: false`), а **не полная страница**.
+- Для секций ниже первого экрана (`Section_05` и далее) этот скриншот **не соответствует** реальному виду секции и вводит модель в заблуждение.
+- **`section_NN.png`** (per-section скриншоты) **автоматически не генерируются** — `playwright-scraper.js` создаёт только `reference.png`.
+
+### Как включить Vision
+
+```bash
+# Включает vision, но ищет section_NN.png; если не найдено — fallback на reference.png (с предупреждением в лог)
+npm run generate:llm -- --vision
+
+# Включает vision, но использует ТОЛЬКО section_NN.png (без fallback на reference.png)
+npm run generate:llm -- --vision-strict
