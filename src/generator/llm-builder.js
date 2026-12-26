@@ -1,11 +1,13 @@
+import 'dotenv/config';
 import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
 import * as cheerio from 'cheerio';
 
 // Настройки локального сервера llama.cpp (OpenAI API format)
-const LLM_API_URL = 'http://127.0.0.1:8080/v1/chat/completions';
-const LLM_MODEL = 'gemma-4-12b-vision';
+const LLM_CONFIG = getLlmConfig();
+const LLM_API_URL = LLM_CONFIG.apiUrl;
+const LLM_MODEL = LLM_CONFIG.model;
 
 const SITE_DIR = path.resolve('output', 'site_clone');
 const GENERATED_DIR = path.resolve('output', 'generated_nextjs_project');

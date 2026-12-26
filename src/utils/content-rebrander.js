@@ -5,33 +5,16 @@ import path from 'path';
 import { execSync } from 'child_process';
 import * as cheerio from 'cheerio';
 import { isValidWebhookUrl } from './webhook-validator.js';
+import { getLlmConfig } from '../config/llm.js';
 
 const SITE_DIR = path.resolve('output', 'site_clone');
 const SITE_CONTENT_PATH = path.resolve('output', 'site_clone', 'content.json');
 const NEXT_CONTENT_PATH = path.resolve('output', 'generated_nextjs_project', 'data', 'content.json');
 const CONFIG_PATH = path.resolve('rebrand-config.json');
 
-// Загружаем настройки LLM из rebrand-config.json с override из ENV.
-// Прецедент: ENV > rebrand-config.json → встроенный дефолт.
-// Дефолт "gemma-4-12b-vision" выбран потому, что start_qwen.sh грузит модель
-// с --mmproj (vision-проектор). Если нужна text-only модель — переопределите
-// в rebrand-config.json (поле llm.model) или через ENV LLM_MODEL.
-function loadLlmConfig() {
-  let fileCfg = {};
-  try {
-    const parsed = JSON.parse(fsSync.readFileSync(CONFIG_PATH, 'utf-8'));
-    if (parsed && typeof parsed === 'object') fileCfg = parsed;
-  } catch { /* файла ещё нет или он битый — используем дефолты */ }
-  const llm = (fileCfg.llm && typeof fileCfg.llm === 'object') ? fileCfg.llm : {};
-  return {
-    apiUrl: process.env.LLM_API_URL || llm.apiUrl || 'http://127.0.0.1:8080/v1/chat/completions',
-    model:  process.env.LLM_MODEL   || llm.model  || 'gemma-4-12b-vision'
-  };
-}
-
-const LLM_CONFIG  = loadLlmConfig();
+const LLM_CONFIG = getLlmConfig();
 const LLM_API_URL = LLM_CONFIG.apiUrl;
-const LLM_MODEL   = LLM_CONFIG.model;
+const LLM_MODEL = LLM_CONFIG.model;
 
 // Шаблон конфигурации по умолчанию (создается автоматически при первом запуске)
 const DEFAULT_REBRAND_CONFIG = {
