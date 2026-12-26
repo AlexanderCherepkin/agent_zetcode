@@ -2,7 +2,7 @@ import http from 'http';
 import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
-import * as cheerio from 'cheerio';
+import { updateHtmlFromContent as applyContentToHtml } from './utils/update-html-from-content.js';
 
 const PORT = 3000;
 const SITE_DIR = path.resolve('output', 'site_clone');
@@ -56,83 +56,10 @@ function getPagePaths(urlPathname) {
 async function updateHtmlFromContent(htmlPath, contentJsonPath) {
   try {
     if (!fsSync.existsSync(contentJsonPath) || !fsSync.existsSync(htmlPath)) return;
-    const rawContent = await fs.readFile(contentJsonPath, 'utf-8');
-    const content = JSON.parse(rawContent);
-    const htmlStr = await fs.readFile(htmlPath, 'utf-8');
-    
-    const $ = cheerio.load(htmlStr);
-
-    // 1. Обновляем тексты
-    Object.entries(content.texts || {}).forEach(([key, val]) => {
-      $(`[data-agent-text="${key}"]`).each((_, el) => {
-        const $el = $(el);
-        if ($el.attr('data-agent-split-text') === 'chars') {
-          // Восстанавливаем структуру SplitText
-          const sampleChar = $el.find('span span, div span, span').first();
-          const charClass = sampleChar.length ? sampleChar.attr('class') || '' : '';
-          const charStyle = sampleChar.length ? sampleChar.attr('style') || '' : '';
-
-          $el.empty();
-          Array.from(val).forEach((ch) => {
-            const spanChar = $('<span></span>');
-            if (charClass) spanChar.attr('class', charClass);
-            if (charStyle) spanChar.attr('style', charStyle);
-            spanChar.css('display', 'inline-block');
-            spanChar.text(ch === ' ' ? '\u00A0' : ch);
-            $el.append(spanChar);
-          });
-        } else {
-          const newTextWithBr = val.replace(/\n/g, '<br>');
-          $el.html(newTextWithBr);
-        }
-      });
-    });
-
-    // 2. Обновляем картинки
-    Object.entries(content.images || {}).forEach(([key, imgObj]) => {
-      if (imgObj.src) {
-        $(`[data-agent-img="${key}"]`).each((_, el) => {
-          const $el = $(el);
-          $el.attr('src', imgObj.src);
-          $el.removeAttr('srcset');
-          if (imgObj.alt !== undefined) $el.attr('alt', imgObj.alt);
-        });
-      }
-    });
-
-    // 3. Обновляем видео
-    Object.entries(content.videos || {}).forEach(([key, vidObj]) => {
-      if (vidObj.src) {
-        $(`[data-agent-video="${key}"]`).each((_, el) => {
-          const $el = $(el);
-          $el.attr('src', vidObj.src);
-          $el.find('source').attr('src', vidObj.src);
-          if (vidObj.poster) $el.attr('poster', vidObj.poster);
-        });
-      }
-    });
-
-    // 4. Обновляем фоны
-    Object.entries(content.backgrounds || {}).forEach(([key, bgData]) => {
-      const bgUrl = typeof bgData === 'string' ? bgData : bgData.src;
-      if (bgUrl) {
-        $(`[data-agent-bg="${key}"]`).each((_, el) => {
-          const $el = $(el);
-          const currentStyle = $el.attr('style') || '';
-          const newBgRule = `background-image: url("${bgUrl}")`;
-          if (currentStyle.includes('background-image')) {
-            $el.attr(
-              'style',
-              currentStyle.replace(/background-image:[^;]+(;|$)/i, newBgRule + ';')
-            );
-          } else {
-            $el.attr('style', `${currentStyle}; ${newBgRule};`);
-          }
-        });
-      }
-    });
-
-    await fs.writeFile(htmlPath, $.html(), 'utf-8');
+    const content = JSON.parse(await fs.readFile(contentJsonPath, 'utf-8'));
+    const html = await fs.readFile(htmlPath, 'utf-8');
+    const updated = applyContentToHtml(html, content);
+    await fs.writeFile(htmlPath, updated, 'utf-8');
   } catch (err) {
     console.warn('Не удалось обновить HTML:', err.message);
   }
