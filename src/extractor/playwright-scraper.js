@@ -847,9 +847,9 @@ function createGlobalContentExtractor(assetLocalizer) {
   let vidIdx = 0;
   let bgIdx = 0;
 
-  async function extractPageContent(page) {
+  async function extractPageContent(page, pageIndex = 0) {
     const pageBatch = await page.evaluate(
-      ({ startText, startImg, startVid, startBg }) => {
+      ({ startText, startImg, startVid, startBg, pageIndex }) => {
         let tIdx = startText;
         let iIdx = startImg;
         let vIdx = startVid;
@@ -897,8 +897,8 @@ function createGlobalContentExtractor(assetLocalizer) {
             }
           }
 
-          return { tag, section };
-        };
+          return { tag, section, page: pageIndex };
+                 };
 
         try {
           const splitCandidates = document.querySelectorAll('h1, h2, h3, h4, p, [data-splitting]');
@@ -1021,7 +1021,7 @@ function createGlobalContentExtractor(assetLocalizer) {
 
         return { batch, nextCounts: { tIdx, iIdx, vIdx, bIdx } };
       },
-      { startText: textIdx, startImg: imgIdx, startVid: vidIdx, startBg: bgIdx }
+            { startText: textIdx, startImg: imgIdx, startVid: vidIdx, startBg: bgIdx, pageIndex }
     );
 
     textIdx = pageBatch.nextCounts.tIdx;
@@ -1948,7 +1948,7 @@ async function runWithEngine(engineType, startUrl, cfg) {
         console.log('[7/9] Извлечение контента и скачивание картинок/видео/фонов в ./assets/...');
       }
 
-      await contentExtractor.extractPageContent(page);
+            await contentExtractor.extractPageContent(page, savedPagesCount);
 
       // Переписываем все внутренние ссылки <a href="..."> на локальные .html файлы
       await rewriteLinksInDom(page, baseOrigin, visitedMap);

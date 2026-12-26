@@ -29,14 +29,17 @@ async function quickScan(url) {
 
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
-    await page.waitForTimeout(2000); // Даем время на инициализацию скриптов
+    await page.waitForTimeout(2000);
 
     const analysis = await page.evaluate(() => {
       const hasCanvas = document.querySelectorAll('canvas').length > 0;
       const hasGsap = !!window.gsap || !!window.ScrollTrigger;
       const hasThree = !!window.THREE;
-      const hasWebGL = hasCanvas && (!!document.createElement('canvas').getContext('webgl') || !!document.createElement('canvas').getContext('webgl2'));
-      
+      const hasWebGL = hasCanvas && (
+        !!document.createElement('canvas').getContext('webgl') ||
+        !!document.createElement('canvas').getContext('webgl2')
+      );
+
       const internalLinks = new Set();
       document.querySelectorAll('a[href]').forEach(a => {
         try {
@@ -64,23 +67,24 @@ async function quickScan(url) {
   }
 }
 
-function runScraper(scriptPath) {
+function runScraper(scriptPath, extraFlags = []) {
   console.log(`\n🚀 Запуск модуля: ${path.basename(scriptPath)}`);
-  
-  const child = spawn('node', [scriptPath, targetUrl, ...flags], {
+  const allFlags = [...flags, ...extraFlags];
+
+  const child = spawn('node', [scriptPath, targetUrl, ...allFlags], {
     stdio: 'inherit',
-    cwd: path.resolve(__dirname, '../../') // Запуск из корня проекта
+    cwd: path.resolve(__dirname, '../../')
   });
 
   child.on('close', code => {
     console.log(`\n✅ Процесс завершен с кодом ${code}`);
-    process.exit(code);
+    process.exit(code ?? 0);
   });
 }
 
 async function startDispatcher() {
   const analysis = await quickScan(targetUrl);
-  
+
   console.log('\n📊 РЕЗУЛЬТАТЫ АНАЛИЗА:');
   console.log(`   • Сложные анимации (WebGL/GSAP): ${analysis.isHeavyAnimation ? '✅ Да' : '❌ Нет'}`);
   console.log(`   • Внутренних уникальных ссылок: ~${analysis.internalPagesCount}`);
@@ -91,22 +95,33 @@ async function startDispatcher() {
 
   if (analysis.internalPagesCount > 10 || analysis.isEcommerce) {
     recommendedMode = '2';
-    recommendationText = 'Многостраничный потоковый краулер (идеально для магазинов и порталов)';
+    recommendationText = 'Многостраничный обход (playwright-scraper --max-pages=30 --depth=2)';
   }
 
   console.log(`\n💡 РЕКОМЕНДАЦИЯ СИСТЕМЫ: Выберите вариант [${recommendedMode}] - ${recommendationText}`);
 
   console.log('\nДоступные режимы:');
   console.log('  [1] Глубокий клон (Одиночная страница + GSAP/WebGL хореография)');
-  console.log('  [2] Массовый краулер (Многостраничный обход + скачивание медиа)');
-  
+  console.log('  [2] Многостраничный обход (playwright-scraper, --max-pages=30, --depth=2)');
+
   rl.question('\nВведите номер режима (1 или 2): ', (answer) => {
     rl.close();
-    
-    if (answer.trim() === '1') {
+    const choice = answer.trim();
+
+    if (choice === '1') {
       runScraper(path.resolve(__dirname, '../extractor/playwright-scraper.js'));
-    } else if (answer.trim() === '2') {
-      runScraper(path.resolve(__dirname, '../crawler/multi-page-scraper.js'));
+    } else if (choice === '2') {
+      // mode 2 = playwright-scraper с увеличенным обходом.
+      // Дефолты применяем только если пользователь не передал явно.
+      const mode2Defaults = [];
+      if (!flags.some(f => f.startsWith('--max-pages'))) mode2Defaults.push('--max-pages=30');
+      if (!flags.some(f => f.startsWith('--depth')))     mode2Defaults.push('--depth=2');
+
+      if (flags.includes('--single')) {
+        console.warn('⚠️ --single конфликтует с mode 2: playwright-scraper обойдёт 1 страницу.');
+      }
+
+      runScraper(path.resolve(__dirname, '../extractor/playwright-scraper.js'), mode2Defaults);
     } else {
       console.log('❌ Неверный ввод. Запуск отменен.');
       process.exit(1);

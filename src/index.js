@@ -375,5 +375,3 @@ if (process.argv.includes('--sync-only')) {
     console.log(`👉 Открой в браузере: http://localhost:${PORT}`);
   });
 }
-```<FollowUp></FollowUp>
-<ElicitationsGroup></ElicitationsGroup> ```

@@ -3,3 +3,6 @@ build/
 dist/
 .env
 *.log
+
+output/
+node_modules/

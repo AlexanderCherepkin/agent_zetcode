@@ -1,0 +1,16 @@
+{
+  "targetTheme": "Премиальный сервис: индивидуальный подбор, проверка и доставка автомобилей под ключ",
+  "brandName": "AERO MOTORS",
+  "toneOfVoice": "Премиальный, уверенный, лаконичный, без воды и штампов (стиль Awwwards)",
+  "keepLengthStrict": true,
+  "maxLengthDeviationRatio": 1.35,
+  "generateSEO": true,
+  "formWebhookUrl": "https://api.telegram.org/bot<TOKEN>/sendMessage",
+  "exactReplacements": {
+    "Example": "AERO MOTORS",
+    "+1 (000) 000-0000": "+375 (29) 000-00-00",
+    "info@example.com": "vip@aeromotors.by"
+  },
+  "customImageReplacements": {},
+  "customVideoReplacements": {}
+}

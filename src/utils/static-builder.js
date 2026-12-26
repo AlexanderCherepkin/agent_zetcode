@@ -58,7 +58,6 @@ async function buildStaticProduction() {
       $(`[data-agent-text="${key}"]`).each((_, el) => {
         const $el = $(el);
         if ($el.attr('data-agent-split-text') === 'chars') {
-          // Если это был побуквенный SplitText, собираем чистые спаны с новым текстом
           const sampleChar = $el.find('span span, div span, span').first();
           const charClass = sampleChar.length ? sampleChar.attr('class') || '' : '';
           const charStyle = sampleChar.length ? sampleChar.attr('style') || '' : '';
@@ -122,14 +121,18 @@ async function buildStaticProduction() {
       }
     });
 
-    // 3.5 Удаляем все служебные атрибуты агента и наш скрипт-мост agent-content-bridge.js
+    // 3.5 Удаляем ВСЕ служебные атрибуты агента и наш скрипт-мост agent-content-bridge.js
     $('[data-agent-text]').removeAttr('data-agent-text');
     $('[data-agent-img]').removeAttr('data-agent-img');
     $('[data-agent-video]').removeAttr('data-agent-video');
     $('[data-agent-bg]').removeAttr('data-agent-bg');
     $('[data-agent-split-text]').removeAttr('data-agent-split-text');
     $('[data-agent-applied-text]').removeAttr('data-agent-applied-text');
-    
+    $('[data-agent-js-idx]').removeAttr('data-agent-js-idx');
+    $('[data-agent-css-idx]').removeAttr('data-agent-css-idx');
+    $('[data-agent-orig-action]').removeAttr('data-agent-orig-action');
+    $('[data-agent-orig-href]').removeAttr('data-agent-orig-href');
+
     // В продакшене мост-роутер больше не нужен, браузер сам перейдет по ссылке <a href="./page.html">
     $('script[src*="agent-content-bridge.js"]').remove();
 

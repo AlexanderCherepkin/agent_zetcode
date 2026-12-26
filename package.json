@@ -7,7 +7,7 @@
   "scripts": {
     "agent": "node src/orchestrator/agent-cli.js",
     "extract": "node src/extractor/playwright-scraper.js",
-    "extract:multi": "node src/crawler/multi-page-scraper.js",
+    "extract:multi": "node src/extractor/playwright-scraper.js",
     "postextract": "node src/utils/agent-guardian.js init",
     "extract:no-video": "node src/extractor/playwright-scraper.js --no-video",
     "postextract:no-video": "node src/utils/agent-guardian.js init",
