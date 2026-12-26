@@ -106,13 +106,13 @@ async function validateFileIntegrity(fullPath, relPath) {
       return { valid: true };
     }
 
-    // 2. Проверка главного index.html
-    if (relPath === 'index.html') {
+    // 2. Проверка HTML — для ВСЕХ *.html (не только index.html)
+    if (relPath.endsWith('.html')) {
       if (content.length < 300) {
-        return { valid: false, reason: 'index.html слишком мал (возможна неполная запись)' };
+        return { valid: false, reason: `${relPath} слишком мал (возможна неполная запись)` };
       }
       if (!content.includes('<body') || !content.includes('</html>')) {
-        return { valid: false, reason: 'В index.html нарушена базовая структура <body> / </html>' };
+        return { valid: false, reason: `В ${relPath} нарушена базовая структура <body> / </html>` };
       }
       return { valid: true };
     }
@@ -368,6 +368,9 @@ async function runBrowserAudit(testUrl, isHeaded) {
     const fatalJsErrors = [];
     const missingLocalAssets = [];
 
+    // Origin нужен для фильтра 404: работает и для index.html, и для внутренних страниц
+    const testOrigin = new URL(testUrl).origin;
+
     page.on('pageerror', (err) => {
       if (/SyntaxError|ReferenceError/i.test(err.stack || err.message)) {
         fatalJsErrors.push(err.message);
@@ -375,8 +378,8 @@ async function runBrowserAudit(testUrl, isHeaded) {
     });
 
     page.on('response', (res) => {
-      if (res.status() === 404 && res.url().startsWith(testUrl)) {
-        const relUrl = res.url().replace(testUrl, '');
+      if (res.status() === 404 && res.url().startsWith(testOrigin)) {
+        const relUrl = res.url().replace(testOrigin, '');
         if (
           relUrl.startsWith('/css/') ||
           relUrl === '/content.json' ||
@@ -441,63 +444,184 @@ async function runBrowserAudit(testUrl, isHeaded) {
   }
 }
 
-async function verifySiteRender(options = { autoRollback: false, isHeaded: false }) {
+// Загрузка манифеста страниц и проверка каждой (file-level)
+async function verifyAllPagesFromManifest() {
+  const manifestPath = path.join(SITE_DIR, 'specs', 'pages-manifest.json');
+  if (!fsSync.existsSync(manifestPath)) {
+    return { total: 0, valid: 0, missing: 0, invalid: 0, details: [], source: null };
+  }
+
+  const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf-8'));
+  const entries = Object.entries(manifest); // [url, fileName]
+
+  const details = [];
+  let valid = 0, missing = 0, invalid = 0;
+
+  for (const [url, fileName] of entries) {
+    if (fileName === 'raw_template.html') continue; // служебный, не проверяем
+    const fullPath = path.join(SITE_DIR, fileName);
+
+    if (!fsSync.existsSync(fullPath)) {
+      missing++;
+      details.push({ url, fileName, status: 'missing' });
+      continue;
+    }
+
+    const check = await validateFileIntegrity(fullPath, fileName);
+    if (!check.valid) {
+      invalid++;
+      details.push({ url, fileName, status: 'invalid', reason: check.reason });
+      continue;
+    }
+
+    valid++;
+    details.push({ url, fileName, status: 'ok' });
+  }
+
+  return { total: entries.length, valid, missing, invalid, details, source: manifestPath };
+}
+
+async function verifySiteRender(options = { autoRollback: false, isHeaded: false, browserAll: false }) {
   console.log('\n🔍 [Guardian Verify] Запуск браузерной проверки рендера сайта...');
 
-  for (const relFile of ['index.html', 'content.json']) {
-    const full = path.join(SITE_DIR, relFile);
-    if (!fsSync.existsSync(full)) {
-      const reason = `Отсутствует критический файл: ${relFile}`;
-      await handleVerifyFailure(reason, options.autoRollback);
+  // 1. content.json — обязателен всегда
+  const contentFull = path.join(SITE_DIR, 'content.json');
+  if (!fsSync.existsSync(contentFull)) {
+    await handleVerifyFailure('Отсутствует критический файл: content.json', options.autoRollback);
+    return false;
+  }
+  const contentCheck = await validateFileIntegrity(contentFull, 'content.json');
+  if (!contentCheck.valid) {
+    await handleVerifyFailure(`Ошибка в content.json: ${contentCheck.reason}`, options.autoRollback);
+    return false;
+  }
+
+  // 2. Все *.html из pages-manifest.json (а не хардкод index.html)
+  const manifestCheck = await verifyAllPagesFromManifest();
+
+  if (manifestCheck.total === 0) {
+    // Фолбэк: манифест не найден — проверяем index.html как раньше
+    console.warn('   ⚠️ pages-manifest.json не найден. Проверяю только index.html (старое поведение).');
+    const indexPath = path.join(SITE_DIR, 'index.html');
+    if (!fsSync.existsSync(indexPath)) {
+      await handleVerifyFailure('Отсутствует index.html', options.autoRollback);
       return false;
     }
-    const check = await validateFileIntegrity(full, relFile);
-    if (!check.valid) {
-      await handleVerifyFailure(`Ошибка в файле ${relFile}: ${check.reason}`, options.autoRollback);
+    const idxCheck = await validateFileIntegrity(indexPath, 'index.html');
+    if (!idxCheck.valid) {
+      await handleVerifyFailure(`Ошибка в index.html: ${idxCheck.reason}`, options.autoRollback);
+      return false;
+    }
+  } else {
+    console.log(
+      `   📄 Manifest: ${manifestCheck.total} страниц (ok=${manifestCheck.valid}, invalid=${manifestCheck.invalid}, missing=${manifestCheck.missing})`
+    );
+
+    if (manifestCheck.missing > 0) {
+      const missingList = manifestCheck.details
+        .filter(d => d.status === 'missing')
+        .map(d => d.fileName)
+        .slice(0, 5)
+        .join(', ');
+      console.log(
+        `   ℹ️  Пропущено ${manifestCheck.missing} (файл не найден на диске — вероятно ERR_ABORTED при парсинге): ${missingList}${manifestCheck.missing > 5 ? ', ...' : ''}`
+      );
+    }
+
+    if (manifestCheck.invalid > 0) {
+      const reasons = manifestCheck.details
+        .filter(d => d.status === 'invalid')
+        .map(d => `${d.fileName}: ${d.reason}`)
+        .join('; ');
+      await handleVerifyFailure(
+        `Невалидные HTML (${manifestCheck.invalid}): ${reasons}`,
+        options.autoRollback
+      );
       return false;
     }
   }
 
+  // 3. Определяем список страниц для браузерного аудита
+  let pagesToAudit;
+  if (options.browserAll && manifestCheck.total > 0) {
+    pagesToAudit = manifestCheck.details
+      .filter(d => d.status === 'ok')
+      .map(d => ({ fileName: d.fileName, urlPath: `/${d.fileName}` }));
+    if (pagesToAudit.length === 0) {
+      // Все valid-страницы отсутствуют — фолбэк на index
+      pagesToAudit = [{ fileName: 'index.html', urlPath: '/index.html' }];
+    }
+  } else {
+    pagesToAudit = [{ fileName: 'index.html', urlPath: '/index.html' }];
+  }
+
+  const auditMode = options.browserAll
+    ? `все valid-страницы (${pagesToAudit.length})`
+    : 'только index.html';
+  console.log(`   🔎 Браузерный аудит: ${auditMode}`);
+
   const { server, url } = await startTempStaticServer(SITE_DIR);
 
   try {
-    const audit = await runBrowserAudit(url, options.isHeaded);
-    const r = audit.domReport;
-    const problems = [];
+    let lastAudit = null;
 
-    if (!r.hasBody) {
-      problems.push('Тег <body> отсутствует в DOM');
-    } else {
-      if (r.scrollHeight < 180) {
-        problems.push(`Малая высота страницы (scrollHeight=${r.scrollHeight}px)`);
+    for (const page of pagesToAudit) {
+      const pageUrl = url + page.urlPath;
+      const audit = await runBrowserAudit(pageUrl, options.isHeaded);
+      lastAudit = audit;
+
+      const r = audit.domReport;
+      const problems = [];
+
+      if (!r.hasBody) {
+        problems.push('Тег <body> отсутствует в DOM');
+      } else {
+        if (r.scrollHeight < 180) {
+          problems.push(`Малая высота страницы (scrollHeight=${r.scrollHeight}px)`);
+        }
+        if (r.visibleBlocksCount < 3) {
+          problems.push(`Мало видимых элементов (найдено ${r.visibleBlocksCount})`);
+        }
+        if (r.loadedStylesheets === 0) {
+          problems.push('Не загрузилась ни одна таблица стилей CSS');
+        }
       }
-      if (r.visibleBlocksCount < 3) {
-        problems.push(`Мало видимых элементов (найдено ${r.visibleBlocksCount})`);
+
+      if (audit.missingLocalAssets.length > 0) {
+        problems.push(`Ошибки 404 для системных файлов: ${audit.missingLocalAssets.join(', ')}`);
       }
-      if (r.loadedStylesheets === 0) {
-        problems.push('Не загрузилась ни одна таблица стилей CSS');
+
+      if (problems.length > 0) {
+        const brokenScreen = path.join(GUARDIAN_DIR, 'broken_render.png');
+        await fs.cp(audit.previewPath, brokenScreen, { force: true }).catch(() => {});
+        await handleVerifyFailure(
+          `[${page.fileName}] ${problems.join(' | ')}`,
+          options.autoRollback
+        );
+        return false;
+      }
+
+      if (options.browserAll) {
+        console.log(
+          `      ✅ ${page.fileName}: scrollHeight=${r.scrollHeight}px, blocks=${r.visibleBlocksCount}, css=${r.loadedStylesheets}`
+        );
+      } else {
+        console.log('✅ [Guardian Verify] Рендер в порядке! Все проверки пройдены:');
+        console.log(
+          `   ├── Высота страницы: ${r.scrollHeight}px | Видимых блоков: ${r.visibleBlocksCount}`
+        );
+        console.log(
+          `   ├── Узлов контента [data-agent-text]: ${r.agentTextNodes} | Таблиц CSS: ${r.loadedStylesheets}`
+        );
+        console.log(`   └── Скриншот проверки: .guardian/last_verify_preview.png\n`);
       }
     }
 
-    if (audit.missingLocalAssets.length > 0) {
-      problems.push(`Ошибки 404 для системных файлов: ${audit.missingLocalAssets.join(', ')}`);
+    if (options.browserAll) {
+      console.log(`\n✅ [Guardian Verify] Рендер в порядке! Браузером проверено: ${pagesToAudit.length} стр.`);
+      console.log(`   └── Скриншот последней проверки: .guardian/last_verify_preview.png\n`);
     }
 
-    if (problems.length > 0) {
-      const brokenScreen = path.join(GUARDIAN_DIR, 'broken_render.png');
-      await fs.cp(audit.previewPath, brokenScreen, { force: true }).catch(() => {});
-      await handleVerifyFailure(problems.join(' | '), options.autoRollback);
-      return false;
-    }
-
-    console.log('✅ [Guardian Verify] Рендер в порядке! Все проверки пройдены:');
-    console.log(
-      `   ├── Высота страницы: ${r.scrollHeight}px | Видимых блоков: ${r.visibleBlocksCount}`
-    );
-    console.log(
-      `   ├── Узлов контента [data-agent-text]: ${r.agentTextNodes} | Таблиц CSS: ${r.loadedStylesheets}`
-    );
-    console.log(`   └── Скриншот проверки: .guardian/last_verify_preview.png\n`);
     return true;
   } finally {
     server.close();
@@ -625,6 +749,7 @@ const arg = nonFlagArgs[0] || null;
 const isHeadedFlag = cliFlags.includes('--headed');
 const forceAutoRollbackFlag = cliFlags.includes('--auto-rollback');
 const noAssetsFlag = cliFlags.includes('--no-assets');
+const browserAllFlag = cliFlags.includes('--browser-all');
 
 switch (command) {
   case 'init':
@@ -646,9 +771,11 @@ switch (command) {
     resetToGoldenMaster().catch(console.error);
     break;
   case 'verify':
-    verifySiteRender({ autoRollback: forceAutoRollbackFlag, isHeaded: isHeadedFlag }).catch(
-      console.error
-    );
+    verifySiteRender({
+      autoRollback: forceAutoRollbackFlag,
+      isHeaded: isHeadedFlag,
+      browserAll: browserAllFlag
+    }).catch(console.error);
     break;
   case 'list':
     listHistory().catch(console.error);
