@@ -1,3 +1,8 @@
+> **Статус:** блокер «выбор главного парсера» закрыт в `f303dd2`.
+> Канонический парсер — `playwright-scraper.js`. `multi-page-scraper.js` удалён;
+> `universal-parser.js` в репозитории отсутствует; `--depth`, `_meta.page`,
+> `--no-video/--no-images/--no-fonts` поддержаны.
+
 # **AUDIT.md**
 
 Полный заключительный разбор Site Clone Agent
