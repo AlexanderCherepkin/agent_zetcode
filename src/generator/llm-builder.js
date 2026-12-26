@@ -3,6 +3,7 @@ import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
 import * as cheerio from 'cheerio';
+import { getLlmConfig } from '../config/llm.js';
 
 // Настройки локального сервера llama.cpp (OpenAI API format)
 const LLM_CONFIG = getLlmConfig();
