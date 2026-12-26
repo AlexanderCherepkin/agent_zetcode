@@ -1,6 +1,6 @@
 Как запускать
 bash
-cd "/g/iL Light"
+cd "/g/agent_zetcode"
 npm install
 npx playwright install chromium firefox
 
@@ -12,7 +12,7 @@ npm run build:static
 # Проверить, что data-agent-* полностью исчезли
 grep -rho "data-agent-[a-z-]*" output/dist/*.html | sort -u
 
-# Запустить универсальный парсер на нужном сайте (до 15 страниц)
+# Запустить playwright-scraper на нужном сайте (до 50 страниц)
 node src/extractor/playwright-scraper.js https://.com --max-pages=50 --depth=1
 
 # Или через существующие скрипты проекта:
