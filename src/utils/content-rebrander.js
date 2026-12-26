@@ -3,6 +3,7 @@ import fsSync from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
 import * as cheerio from 'cheerio';
+import { isValidWebhookUrl } from './webhook-validator.js';
 
 const SITE_DIR = path.resolve('output', 'site_clone');
 const SITE_CONTENT_PATH = path.resolve('output', 'site_clone', 'content.json');
@@ -19,19 +20,15 @@ const DEFAULT_REBRAND_CONFIG = {
   toneOfVoice: 'Премиальный, уверенный, лаконичный, без воды и штампов (стиль Awwwards)',
   keepLengthStrict: true,
   maxLengthDeviationRatio: 1.35,
-  generateSEO: true, // Включает автогенерацию мета-тегов
-  formWebhookUrl: 'https://api.telegram.org/bot<TOKEN>/sendMessage', // Webhook для всех форм
+  generateSEO: true,
+  formWebhookUrl: 'https://api.telegram.org/bot<TOKEN>/sendMessage',
   exactReplacements: {
     'Example': 'AERO MOTORS',
     '+1 (000) 000-0000': '+375 (29) 000-00-00',
     'info@example.com': 'vip@aeromotors.by'
   },
-  customImageReplacements: {
-    // Например: "img_1": "./assets/images/my_custom_hero.webp"
-  },
-  customVideoReplacements: {
-    // Например: "vid_1": "./assets/media/my_custom_reel.mp4"
-  }
+  customImageReplacements: {},
+  customVideoReplacements: {}
 };
 
 // Проверка, нужно ли вообще отправлять строку в ИИ (пропускаем голые цифры, артикулы, знаки)
@@ -39,7 +36,6 @@ function shouldRewriteText(str) {
   if (!str || typeof str !== 'string') return false;
   const trimmed = str.trim();
   if (trimmed.length < 2) return false;
-  // Если строка состоит только из цифр, знаков препинания или валют — не трогаем
   if (/^[\d\s.,:%$€£₽+-/()]+$/.test(trimmed)) return false;
   return true;
 }
@@ -72,7 +68,6 @@ function parseJsonSafely(rawText) {
 
 // 3. Отправка пачки текстов (батча) в локальный llama-server с учетом метаданных (контекста)
 async function rewriteBatchWithLLM(batchObj, metaObj, cfg) {
-  // Формируем подсказку с ограничением длины и типом тега для каждого ключа
   const annotatedBatch = {};
   for (const [key, val] of Object.entries(batchObj)) {
     annotatedBatch[key] = {
@@ -156,8 +151,10 @@ async function generateSEOWithLLM(cfg) {
   }
 }
 
-// 5. Внедрение SEO и перехватчика форм во все HTML
-async function injectSeoAndFormsToHtml(cfg, seoData) {
+// 5. Внедрение SEO и (опционально) перехватчика форм во все HTML
+async function injectSeoAndFormsToHtml(cfg, seoData, options = {}) {
+  const { skipForms = false } = options;
+
   const files = await fs.readdir(SITE_DIR);
   const htmlFiles = files.filter(f => f.endsWith('.html') && f !== 'raw_template.html');
 
@@ -206,21 +203,23 @@ async function injectSeoAndFormsToHtml(cfg, seoData) {
     if (seoData) {
       if ($('title').length) $('title').text(seoData.title);
       else $('head').append(`<title>${seoData.title}</title>`);
-      
+
       if ($('meta[name="description"]').length) $('meta[name="description"]').attr('content', seoData.description);
       else $('head').append(`<meta name="description" content="${seoData.description}">`);
-      
+
       if ($('meta[property="og:title"]').length) $('meta[property="og:title"]').attr('content', seoData.og_title);
       else $('head').append(`<meta property="og:title" content="${seoData.og_title}">`);
-      
+
       if ($('meta[property="og:description"]').length) $('meta[property="og:description"]').attr('content', seoData.og_description);
       else $('head').append(`<meta property="og:description" content="${seoData.og_description}">`);
     }
 
-    // Внедрение скрипта форм
-    $('#agent-form-handler').remove(); // защита от дублей
-    if ($('body').length) $('body').append(formHandlerScript);
-    else $.root().append(formHandlerScript);
+    // Внедрение скрипта форм (защита от дублей + опциональный skip)
+    $('#agent-form-handler').remove();
+    if (!skipForms) {
+      if ($('body').length) $('body').append(formHandlerScript);
+      else $.root().append(formHandlerScript);
+    }
 
     await fs.writeFile(htmlPath, $.html(), 'utf-8');
     updatedFiles++;
@@ -232,6 +231,7 @@ async function injectSeoAndFormsToHtml(cfg, seoData) {
 async function runContentRebrander() {
   const args = process.argv.slice(2);
   const dictOnlyMode = args.includes('--dict-only');
+  const skipFormsFlag = args.includes('--skip-forms');
   const cliThemeArg = args.find((a) => !a.startsWith('--'));
 
   // Если файла rebrand-config.json ещё нет — создаем его
@@ -243,7 +243,6 @@ async function runContentRebrander() {
   const cfg = JSON.parse(await fs.readFile(CONFIG_PATH, 'utf-8'));
   if (cliThemeArg) {
     cfg.targetTheme = cliThemeArg;
-    // Сохраняем новую тему в конфиг для удобства
     await fs.writeFile(CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf-8');
   }
 
@@ -252,7 +251,27 @@ async function runContentRebrander() {
     return;
   }
 
-  // Делаем страховочный снапшот через нашего Стража (Guardian) перед началом
+  // === ВАЛИДАЦИЯ formWebhookUrl ===
+  const webhookCheck = isValidWebhookUrl(cfg.formWebhookUrl);
+  let shouldInjectForms = true;
+
+  if (!webhookCheck.valid) {
+    console.warn(`\n⚠️  [Webhook] ${webhookCheck.reason}`);
+    if (skipFormsFlag) {
+      console.log('   ℹ️  Флаг --skip-forms активен — формы не будут внедрены. Ребрендинг продолжается.');
+      shouldInjectForms = false;
+    } else {
+      console.error('   ❌ Исправьте formWebhookUrl в rebrand-config.json или запустите:');
+      console.error('      npm run rebrand -- --skip-forms');
+      console.error('   📖 Пример валидного URL: https://api.telegram.org/bot1234567890:ABCdef.../sendMessage');
+      process.exit(1);
+    }
+  } else if (skipFormsFlag) {
+    console.log('\nℹ️  [Webhook] Флаг --skip-forms активен — формы не будут внедрены (webhook валиден, но пропущен явно).');
+    shouldInjectForms = false;
+  }
+
+  // Делаем страховочный снапшот через Стража (Guardian) перед началом
   try {
     execSync('node src/utils/agent-guardian.js snapshot "Перед запуском Content Rebrander"', {
       stdio: 'ignore'
@@ -264,20 +283,20 @@ async function runContentRebrander() {
   console.log(`🎨 • Тематика: ${cfg.targetTheme}`);
   console.log(`🎨 • Бренд:    ${cfg.brandName}`);
   console.log(`🎨 • Режим:    ${dictOnlyMode ? 'Только словарь (--dict-only)' : 'Словарь + ИИ-рерайт + SEO'}`);
+  console.log(`🎨 • Формы:    ${shouldInjectForms ? 'будут внедрены' : 'пропущены'}`);
   console.log('🎨 =============================================================\n');
 
   const content = JSON.parse(await fs.readFile(SITE_CONTENT_PATH, 'utf-8'));
   const texts = content.texts || {};
-  const meta = content._meta || {}; // Метаданные тегов (h1, a, button) если они собраны парсером
+  const meta = content._meta || {};
   const allKeys = Object.keys(texts);
 
-  // Сохраняем оригинальный текст в отдельное поле _originalTexts (если ещё не сохранено),
-  // чтобы всегда видеть, что было на доноре
+  // Сохраняем оригинал
   if (!content._originalTexts) {
     content._originalTexts = { ...texts };
   }
 
-  // ШАГ 1: Применяем точный словарь замен ко всем текстам
+  // ШАГ 1: Применяем точный словарь замен
   let dictReplacedCount = 0;
   for (const key of allKeys) {
     const updated = applyExactDictionary(texts[key], cfg.exactReplacements);
@@ -288,10 +307,10 @@ async function runContentRebrander() {
   }
   console.log(`[1/4] Точных замен по словарю выполнено: ${dictReplacedCount}`);
 
-  // ШАГ 2: Пакетный ИИ-рерайт через локальный llama-server (если не включен флаг --dict-only)
+  // ШАГ 2: Пакетный ИИ-рерайт
   if (!dictOnlyMode) {
     const keysToRewrite = allKeys.filter((k) => shouldRewriteText(texts[k]));
-    const BATCH_SIZE = 18; // Оптимальный размер пачки для 12B модели без потери ключей
+    const BATCH_SIZE = 18;
     let rewrittenCount = 0;
 
     console.log(
@@ -318,7 +337,6 @@ async function runContentRebrander() {
             const origLen = texts[k].length;
             const maxAllowed = Math.max(origLen + 15, Math.round(origLen * 1.65));
 
-            // Защита от галлюцинаций длины: если модель написала целый абзац вместо кнопки — аккуратно обрезаем по смыслу или оставляем безопасный вариант
             if (cfg.keepLengthStrict && candidate.length > maxAllowed && origLen < 35) {
               console.warn(
                 `      ⚠️ Ключ ${k}: ИИ превысил длину для короткой кнопки (${candidate.length} > ${origLen}). Сохранен компактный срез.`
@@ -340,8 +358,8 @@ async function runContentRebrander() {
     console.log('[2/4] ИИ-рерайт пропущен (активен режим --dict-only).');
   }
 
-  // ШАГ 3: Обновление путей к картинкам, видео и SEO alt-тегов из конфига
-  console.log('[3/4] Обновление SEO-тегов, медиа и внедрение обработчика форм...');
+  // ШАГ 3: Обновление путей к картинкам, видео, SEO-тегов, форма
+  console.log('[3/4] Обновление SEO-тегов, медиа и (опционально) внедрение обработчика форм...');
   if (content.images) {
     Object.entries(content.images).forEach(([imgKey, imgObj], idx) => {
       if (cfg.customImageReplacements && cfg.customImageReplacements[imgKey]) {
@@ -359,22 +377,26 @@ async function runContentRebrander() {
     });
   }
 
-  // Генерация SEO и интеграция форм в HTML файлы
   let seoData = null;
   if (!dictOnlyMode && cfg.generateSEO) {
     seoData = await generateSEOWithLLM(cfg);
-    content.seo = seoData; // Сохраняем сгенерированное SEO в стейт
+    content.seo = seoData;
   }
 
-  const updatedHtmlCount = await injectSeoAndFormsToHtml(cfg, seoData);
-  console.log(`   ✅ SEO-теги и логика форм внедрены в ${updatedHtmlCount} HTML-файлов.`);
+  const updatedHtmlCount = await injectSeoAndFormsToHtml(cfg, seoData, {
+    skipForms: !shouldInjectForms
+  });
+  if (shouldInjectForms) {
+    console.log(`   ✅ SEO-теги и логика форм внедрены в ${updatedHtmlCount} HTML-файлов.`);
+  } else {
+    console.log(`   ✅ SEO-теги внедрены в ${updatedHtmlCount} HTML-файлов (формы пропущены).`);
+  }
 
-  // ШАГ 4: Запись обновленного content.json в клон и в проект Next.js + фиксация снапшота
+  // ШАГ 4: Запись content.json + фиксация снапшота
   console.log('[4/4] Сохранение обновленного content.json и проверка целостности...');
   await fs.writeFile(SITE_CONTENT_PATH, JSON.stringify(content, null, 2), 'utf-8');
 
   if (fsSync.existsSync(path.dirname(NEXT_CONTENT_PATH))) {
-    // Для Next.js нормализуем ./assets/ -> /assets/
     const nextCopy = JSON.parse(JSON.stringify(content));
     if (nextCopy.images) {
       Object.values(nextCopy.images).forEach((img) => {
